@@ -171,6 +171,23 @@ model ExecutionHistory {
   completedAt DateTime?
 }
 
+model QaHubRunAudit {
+  id              Int       @id @default(autoincrement())
+  organizationUrl String
+  project         String
+  pipelineId      Int
+  runId           Int?
+  branch          String
+  userId          Int
+  triggeredBy     String
+  // pending | triggered | rejected | unconfirmed
+  status          String    @default("pending")
+  requestedAt     DateTime  @default(now())
+  triggeredAt     DateTime?
+
+  @@unique([organizationUrl, project, runId])
+}
+
 // Escenarios (Ej: "Venta normal con caída de internet antes de aprobación")
 model Scenario {
   id             Int           @id @default(autoincrement())

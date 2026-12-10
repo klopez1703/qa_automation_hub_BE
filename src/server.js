@@ -14,6 +14,7 @@ const matrixRoutes = require('./routes/matrix.routes');
 const deviceRoutes = require('./routes/devices.routes');
 const ticketsRoutes = require("./routes/tickets.routes");
 const projectsRoutes = require("./routes/projects.routes");
+const qaHubRoutes = require('./routes/qaHub.routes');
 
 app.use(cors());
 app.use(express.json());
@@ -32,6 +33,7 @@ app.use('/api/matrix', matrixRoutes);
 app.use('/api/device', deviceRoutes);
 app.use("/api/tickets", ticketsRoutes);
 app.use("/api/projects", projectsRoutes);
+app.use('/api/qa-hub', qaHubRoutes);
 
 app.use((err, req, res, next) => {
   console.error(err);
