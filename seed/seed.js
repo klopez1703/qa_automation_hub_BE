@@ -1,229 +1,12 @@
-// require('dotenv').config();
-// const bcrypt = require('bcryptjs');
-// const prisma = require('../src/config/db');
+require("dotenv").config();
+const bcrypt = require("bcryptjs");
+const prisma = require("../src/config/db");
 
-// async function main() {
-//   console.log('Iniciando poblamiento de base de datos...');
-
-//   // ==========================================
-//   // 1. CREACIÓN DE PERMISOS
-//   // ==========================================
-//   console.log('Creando permisos...');
-//   const permEjecutar = await prisma.permission.upsert({
-//     where: { action: 'EJECUTAR_PRUEBAS' },
-//     update: {},
-//     create: { action: 'EJECUTAR_PRUEBAS' },
-//   });
-
-//   const permGestionar = await prisma.permission.upsert({
-//     where: { action: 'GESTIONAR_PROYECTOS' },
-//     update: {},
-//     create: { action: 'GESTIONAR_PROYECTOS' },
-//   });
-
-//   // ==========================================
-//   // 2. CREACIÓN DE ROLES CON PERMISOS
-//   // ==========================================
-//   console.log('Creando roles...');
-//   const adminRole = await prisma.role.upsert({
-//     where: { name: 'ADMIN' },
-//     update: {},
-//     create: { 
-//       name: 'ADMIN',
-//       permissions: { connect: [{ id: permEjecutar.id }, { id: permGestionar.id }] }
-//     },
-//   });
-
-//   const qaRole = await prisma.role.upsert({
-//     where: { name: 'QA_MANUAL' },
-//     update: {},
-//     create: { 
-//       name: 'QA_MANUAL',
-//       permissions: { connect: [{ id: permEjecutar.id }] } // QA solo ejecuta
-//     },
-//   });
-
-//   // ==========================================
-//   // 3. CREACIÓN DEL PROYECTO KINPOS
-//   // ==========================================
-//   console.log('Creando proyecto KinPOS...');
-//   const projectKinpos = await prisma.project.upsert({
-//     where: { name: 'KinPOS' },
-//     update: {},
-//     create: { 
-//       name: 'KinPOS', 
-//       description: 'Automatización de flujos transaccionales DCL y POS' 
-//     },
-//   });
-
-//   // ==========================================
-//   // 4. CREACIÓN DE USUARIOS (Conectados al Rol y al Proyecto)
-//   // ==========================================
-//   console.log('Creando usuarios Kevin y QA...');
-//   const adminPasswordHash = await bcrypt.hash('Admin123!', 10);
-//   const qaPasswordHash = await bcrypt.hash('Qa123!', 10);
-
-//   // Usamos tu contexto personal para personalizar el usuario Admin
-//   await prisma.user.upsert({
-//     where: { email: 'kevin@example.com' },
-//     update: {},
-//     create: { 
-//       email: 'kevin@example.com', 
-//       name: 'Kevin Agustin López Hernández', 
-//       password: adminPasswordHash,
-//       roleId: adminRole.id,
-//       projects: { connect: [{ id: projectKinpos.id }] }
-//     },
-//   });
-
-//   await prisma.user.upsert({
-//     where: { email: 'qa@example.com' },
-//     update: {},
-//     create: { 
-//       email: 'qa@example.com', 
-//       name: 'QA Funcional', 
-//       password: qaPasswordHash,
-//       roleId: qaRole.id,
-//       projects: { connect: [{ id: projectKinpos.id }] }
-//     },
-//   });
-
-//   // ==========================================
-//   // 5. CREACIÓN DE MÓDULOS, SUBMÓDULOS Y ESCENARIOS (KinPOS)
-//   // ==========================================
-//   console.log('Estructurando Módulo Retail y sus Escenarios...');
-  
-//   // Creamos el módulo "Retail"
-//   const moduleRetail = await prisma.module.upsert({
-//     where: { id: 1 }, // Solo para asegurar consistencia en el seed
-//     update: {},
-//     create: {
-//       name: 'Retail',
-//       projectId: projectKinpos.id,
-//       submodules: {
-//         create: [
-//           {
-//             name: 'VENTA',
-//             scenarios: {
-//               create: [
-//                 { name: 'Venta normal', tipoEjecucion: 'INDIVIDUAL' },
-//                 { name: 'Venta simulando caída de internet antes de aprobación', tipoEjecucion: 'INDIVIDUAL' }
-//               ]
-//             }
-//           },
-//           {
-//             name: 'ANULACION',
-//             scenarios: {
-//               create: [
-//                 { name: 'Anulación Masiva', tipoEjecucion: 'MASIVO' },
-//                 { name: 'Anulación Individual', tipoEjecucion: 'INDIVIDUAL' }
-//               ]
-//             }
-//           }
-//         ]
-//       }
-//     }
-//   });
-
-//   console.log('Estructurando Módulo Intra-Extra...');
-//   const moduleIntraExtra = await prisma.module.upsert({
-//     where: { id: 2 },
-//     update: {},
-//     create: {
-//       name: 'Intra-Extra',
-//       projectId: projectKinpos.id,
-//       submodules: {
-//         create: [
-//           { name: 'Extra' },
-//           { name: 'Intra' },
-//         ]
-//       }
-//     }
-//   });
-
-//   console.log('\n✅ Seed finalizado exitosamente.');
-//   console.log('  Admin (Kevin) -> kevin@example.com / Admin123!');
-//   console.log('  QA Manual     -> qa@example.com / Qa123!');
-// }
-
-// main()
-//   .catch((e) => { 
-//     console.error('❌ Error ejecutando el seed:', e); 
-//     process.exit(1); 
-//   })
-//   .finally(async () => {
-//     await prisma.$disconnect();
-//   });
-
-require('dotenv').config();
-const prisma = require('../src/config/db');
-
-// async function main() {
-//   console.log('Iniciando seed de prueba para ExecutionHistory...');
-
-//   // Asegúrate de tener al menos un usuario y un escenario de prueba previos, o usa IDs existentes
-//   // (Aquí asumiremos que existe el usuario con id: 1 y el escenario con id: 1)
-  
-//   const pasosSimulados = [
-//     {
-//       tipoPaso: "P",
-//       origen: "Automatizado",
-//       descripcionDeLaPrueba: "Abrir programa DCL en la ruta configurada",
-//       datosParaLaPrueba: "Ruta: DCL_Demo.exe",
-//       pasosParaRealizarLaPruebaFuncional: "Ejecutar ejecutable principal",
-//       resultadoFuncionalEsperado: "DCL Abierto correctamente"
-//     },
-//     {
-//       tipoPaso: "P",
-//       origen: "Automatizado",
-//       descripcionDeLaPrueba: "Configurar conexión DCL",
-//       datosParaLaPrueba: "IP: 192.168.1.248, Puerto: 5000",
-//       pasosParaRealizarLaPruebaFuncional: "Establecer parámetros de red",
-//       resultadoFuncionalEsperado: "Conexión DCL establecida"
-//     },
-//     {
-//       tipoPaso: "POS",
-//       origen: "Automatizado",
-//       descripcionDeLaPrueba: "Establecer parámetros de venta",
-//       datosParaLaPrueba: "Monto: 1, Moneda: 0340, Impuesto: 0",
-//       pasosParaRealizarLaPruebaFuncional: "Ingresar monto de cobro en terminal",
-//       resultadoFuncionalEsperado: "Parámetros configurados en POS"
-//     }
-//   ];
-
-//   // Usamos upsert para actualizar si ya existe el ID 122 o crearlo si no existe
-//   const ejecucionPrueba = await prisma.executionHistory.upsert({
-//     where: { id: 122 },
-//     update: {
-//       status: "EXITO",
-//       logOutput: "[INFO] Prueba simulada actualizada...\n[SUCCESS] Transacción aprobada.",
-//       parameters: JSON.stringify({ monto: "1", moneda: "0340" }),
-//       steps: JSON.stringify(pasosSimulados),
-//     },
-//     create: {
-//       id: 122,
-//       status: "EXITO",
-//       logOutput: "[INFO] Iniciando prueba simulada...\n[INFO] Conexión establecida con éxito.\n[SUCCESS] Transacción aprobada.",
-//       parameters: JSON.stringify({ monto: "1", moneda: "0340" }),
-//       steps: JSON.stringify(pasosSimulados),
-//       userId: 1,
-//       scenarioId: 1
-//     }
-//   });
-
-//   console.log('Ejecución de prueba insertada/actualizada con éxito:', ejecucionPrueba.id);
-// }
-
-// main()
-//   .catch((e) => {
-//     console.error(e);
-//     process.exit(1);
-//   })
-//   .finally(async () => {
-//     await prisma.$disconnect();
-//   });
-
+// ==========================================
+// 1. CATÁLOGO DE PERMISOS DEL PORTAL
+// ==========================================
 const PERMISSIONS = [
+  // Operativos (Ventanas para QA Funcional, QA Automatizador y Admins)
   {
     action: "PRUEBAS_EJECUTAR",
     category: "EJECUCIÓN",
@@ -264,10 +47,12 @@ const PERMISSIONS = [
     category: "HISTORIAL",
     description: "Consultar ejecuciones de todos los integrantes de su mismo Squad",
   },
+
+  // Administrativos (Exclusivos de Super Admin / Admin de Squad según alcance)
   {
     action: "HISTORIAL_VER_TODO",
     category: "HISTORIAL",
-    description: "Consultar la bitácora global de todos los usuarios y chapters",
+    description: "Consultar la bitácora global de todos los usuarios, squads y chapters",
   },
   {
     action: "CATALOGO_GESTIONAR",
@@ -277,52 +62,65 @@ const PERMISSIONS = [
   {
     action: "USUARIOS_GESTIONAR",
     category: "ADMINISTRACIÓN",
-    description: "Administrar usuarios, roles, chapters y squads",
+    description: "Administrar usuarios, roles, préstamos temporales y delegación de mando",
   },
   {
     action: "TICKETS_APROBAR",
     category: "TICKETS",
-    description: "Aprobar o rechazar solicitudes de permisos y acceso a proyectos",
+    description: "Aprobar, escalar o rechazar solicitudes de permisos y acceso",
   },
+];
+
+// ==========================================
+// 2. DEFINICIÓN DE ROLES BASE
+// ==========================================
+// Todos los roles operativos ven todas las ventanas del portal EXCEPTO las de Admin
+// ("USUARIOS_GESTIONAR", "CATALOGO_GESTIONAR", "HISTORIAL_VER_TODO", "TICKETS_APROBAR").
+const PERMISOS_OPERATIVOS_QA = [
+  "PRUEBAS_EJECUTAR",
+  "DISPOSITIVO_GESTIONAR",
+  "EVIDENCIA_DESCARGAR",
+  "MATRIZ_VER",
+  "MATRIZ_GENERAR",
+  "MATRIZ_DESCARGAR",
+  "HISTORIAL_VER_PROPIO",
 ];
 
 const ROLES_CONFIG = [
   {
-    name: "Admin",
-    description: "Acceso total al sistema, configuración y aprobación de tickets",
+    name: "ADMIN",
+    description: "Super Admin: acceso total al portal, gestión global y Visto Bueno (VB) de tickets",
     actions: PERMISSIONS.map((p) => p.action),
   },
   {
-    name: "QA Automation",
-    description: "Ejecución de pruebas automatizadas, gestión de dispositivos y matrices",
+    name: "ADMIN_SQUAD",
+    description: "Chapter Member / Admin de Squad: gestiona usuarios, préstamos, historial y tickets de su Squad",
     actions: [
-      "PRUEBAS_EJECUTAR",
-      "DISPOSITIVO_GESTIONAR",
-      "EVIDENCIA_DESCARGAR",
-      "MATRIZ_VER",
-      "MATRIZ_GENERAR",
-      "MATRIZ_DESCARGAR",
-      "HISTORIAL_VER_PROPIO",
+      ...PERMISOS_OPERATIVOS_QA,
       "HISTORIAL_VER_SQUAD",
+      "USUARIOS_GESTIONAR",
+      "TICKETS_APROBAR",
     ],
   },
   {
-    name: "QA Manual",
-    description: "Consulta de matrices, evidencias e historial propio (requiere ticket para ejecutar o generar matrices)",
-    actions: [
-      "MATRIZ_VER",
-      "EVIDENCIA_DESCARGAR",
-      "HISTORIAL_VER_PROPIO",
-    ],
+    name: "QA_AUTOMATIZADOR",
+    description: "Ejecutador QA Automatizador: acceso a todas las ventanas operativas del Squad",
+    actions: PERMISOS_OPERATIVOS_QA,
+  },
+  {
+    name: "QA_FUNCIONAL",
+    description: "Ejecutador QA Funcional: acceso a todas las ventanas operativas del Squad",
+    actions: PERMISOS_OPERATIVOS_QA,
   },
 ];
 
 async function main() {
-  console.log("Sembrando catálogo de permisos...");
-  const permissionRecords = {};
+  console.log("🚀 Iniciando poblamiento inicial de base de datos...");
 
+  // 1. Crear / actualizar catálogo de permisos
+  const permissionRecords = {};
   for (const perm of PERMISSIONS) {
-    const created = await prisma.permission.upsert({
+    const record = await prisma.permission.upsert({
       where: { action: perm.action },
       update: {
         category: perm.category,
@@ -330,12 +128,14 @@ async function main() {
       },
       create: perm,
     });
-    permissionRecords[perm.action] = created;
+    permissionRecords[perm.action] = record;
   }
+  console.log(`✅ ${PERMISSIONS.length} permisos sincronizados.`);
 
-  console.log("Configurando roles base y asignando permisos...");
+  // 2. Crear / actualizar roles base
+  const roleRecords = {};
   for (const roleCfg of ROLES_CONFIG) {
-    await prisma.role.upsert({
+    const role = await prisma.role.upsert({
       where: { name: roleCfg.name },
       update: {
         description: roleCfg.description,
@@ -351,14 +151,43 @@ async function main() {
         },
       },
     });
+    roleRecords[roleCfg.name] = role;
   }
+  console.log(`✅ Roles configurados: ${Object.keys(roleRecords).join(", ")}.`);
 
-  console.log("Seed de permisos y roles completado correctamente.");
+  // 3. Crear únicamente el usuario Super Admin inicial
+  const superAdminEmail = process.env.SEED_ADMIN_EMAIL || "kevin.lopez@ficohsa.com";
+  const superAdminPassword = process.env.SEED_ADMIN_PASSWORD || "Admin123!";
+  const passwordHash = await bcrypt.hash(superAdminPassword, 10);
+
+  const superAdmin = await prisma.user.upsert({
+    where: { email: superAdminEmail },
+    update: {
+      name: "Kevin Agustin López Hernández",
+      roleId: roleRecords["ADMIN"].id,
+      active: true,
+      isTemporary: false,
+      accessExpiresAt: null,
+    },
+    create: {
+      email: superAdminEmail,
+      name: "Kevin Agustin López Hernández",
+      password: passwordHash,
+      roleId: roleRecords["ADMIN"].id,
+      active: true,
+      mustChangePassword: false,
+      isTemporary: false,
+    },
+  });
+
+  console.log("\n🎉 Seed completado con éxito:");
+  console.log(`   Super Admin -> ${superAdmin.email} / ${superAdminPassword}`);
+  console.log("   A partir de aquí puedes crear Chapter Members, Squads, Proyectos y Usuarios desde el portal.");
 }
 
 main()
   .catch((e) => {
-    console.error("Error ejecutando seed:", e);
+    console.error("❌ Error ejecutando seed:", e);
     process.exit(1);
   })
   .finally(async () => {

@@ -25,27 +25,31 @@ async function getUserAccessContext(reqUser) {
   const userId = Number(reqUser.id);
   const dbUser = await prisma.user.findUnique({
     where: { id: userId },
-    include: { role: true },
+    include: { role: true, squad: true },
   });
+
+  // Respetamos el rol efectivo calculado en verifyToken (incluye Segundo Mando)
   const roleName = (
-    dbUser?.role?.name ||
-    reqUser?.role?.name ||
     reqUser?.role ||
+    dbUser?.role?.name ||
     ''
   ).toUpperCase();
 
   return {
     userId,
+    roleName,
+    squadId: dbUser?.squadId || reqUser?.squadId || null,
     isAdmin: roleName === 'ADMIN',
+    isSquadAdmin: roleName === 'ADMIN_SQUAD',
   };
 }
 
 // ==========================================
-// RUTA UNIFICADA: GET /api/executions (según rol)
+// RUTA UNIFICADA: GET /api/executions (según rol y Squad)
 // ==========================================
 router.get('/', asyncHandler(async (req, res) => {
   const { escenario, fecha, squadId, chapterMemberId, page = 1, limit = 10 } = req.query;
-  const { userId, isAdmin } = await getUserAccessContext(req.user);
+  const { userId, squadId: mySquadId, isAdmin, isSquadAdmin } = await getUserAccessContext(req.user);
 
   const pageNum = parseInt(page, 10) || 1;
   const limitNum = parseInt(limit, 10) || 10;
@@ -54,17 +58,24 @@ router.get('/', asyncHandler(async (req, res) => {
   const whereClause = {};
 
   // Control de acceso por rol:
-  // - Usuarios no Admin: ven únicamente sus propias ejecuciones
-  // - Admin: ve todo y puede filtrar por Chapter Member y/o Squad
-  if (!isAdmin) {
-    whereClause.userId = userId;
-  } else if (squadId || chapterMemberId) {
+  // - ADMIN (Super Admin): ve todo y puede filtrar por Chapter Member y/o Squad
+  // - ADMIN_SQUAD (Chapter Member / Segundo Mando): ve todas las ejecuciones de su Squad
+  // - QA_AUTOMATIZADOR / QA_FUNCIONAL: ven únicamente sus propias ejecuciones
+  if (isAdmin) {
+    if (squadId || chapterMemberId) {
+      whereClause.user = {
+        ...(squadId ? { squadId: Number(squadId) } : {}),
+        ...(chapterMemberId
+          ? { squad: { chapterMemberId: Number(chapterMemberId) } }
+          : {}),
+      };
+    }
+  } else if (isSquadAdmin && mySquadId) {
     whereClause.user = {
-      ...(squadId ? { squadId: Number(squadId) } : {}),
-      ...(chapterMemberId
-        ? { squad: { chapterMemberId: Number(chapterMemberId) } }
-        : {}),
+      squadId: Number(mySquadId),
     };
+  } else {
+    whereClause.userId = userId;
   }
 
   // Filtro por nombre de escenario relacionado
@@ -180,26 +191,27 @@ router.get('/', asyncHandler(async (req, res) => {
     totalPages: Math.ceil(totalRuns / limitNum),
     currentPage: pageNum,
     isAdmin,
+    isSquadAdmin,
   });
 }));
 
-// GET /api/executions/:id - Devuelve el estado de una ejecución específica
+// GET /api/executions/:id
 router.get('/:id', asyncHandler(async (req, res) => {
-  const { userId, isAdmin } = await getUserAccessContext(req.user);
+  const executionId = Number(req.params.id);
+  if (!Number.isInteger(executionId) || executionId <= 0) {
+    return res.status(400).json({ error: 'ID de ejecución inválido.' });
+  }
+
   const execution = await prisma.executionHistory.findUnique({
-    where: { id: parseInt(req.params.id, 10) },
+    where: { id: executionId },
     include: {
       scenario: { select: { name: true } },
-      user: { select: { id: true, name: true } },
+      user: { select: { id: true, name: true, squadId: true } },
     },
   });
 
   if (!execution) {
-    return res.status(404).json({ error: 'Ejecución no encontrada' });
-  }
-
-  if (!isAdmin && execution.userId !== userId) {
-    return res.status(403).json({ error: 'No tienes permiso para ver esta ejecución.' });
+    return res.status(404).json({ error: 'Ejecución no encontrada.' });
   }
 
   res.json(execution);
@@ -208,7 +220,7 @@ router.get('/:id', asyncHandler(async (req, res) => {
 // GET /api/executions/:id/details - Devuelve detalles y pasos parseados
 router.get('/:id/details', async (req, res) => {
   try {
-    const { userId, isAdmin } = await getUserAccessContext(req.user);
+    const { userId, squadId: mySquadId, isAdmin, isSquadAdmin } = await getUserAccessContext(req.user);
     const executionId = parseInt(req.params.id, 10);
     const execution = await prisma.executionHistory.findUnique({
       where: { id: executionId },
@@ -219,7 +231,10 @@ router.get('/:id/details', async (req, res) => {
       return res.status(404).json({ error: 'Ejecución no encontrada' });
     }
 
-    if (!isAdmin && execution.userId !== userId) {
+    const canViewSquadExecution =
+      isSquadAdmin && mySquadId && Number(execution.user?.squadId) === Number(mySquadId);
+
+    if (!isAdmin && !canViewSquadExecution && execution.userId !== userId) {
       return res.status(403).json({ error: 'No tienes permiso para ver el detalle de esta ejecución.' });
     }
 
@@ -243,7 +258,7 @@ router.get('/:id/details', async (req, res) => {
   }
 });
 
-// GET /api/executions/:id/download-matrix - Descarga de archivo Excel físico por cercanía de fecha
+// GET /api/executions/:id/download-matrix
 router.get('/:id/download-matrix', asyncHandler(async (req, res) => {
   const executionId = parseInt(req.params.id, 10);
 
@@ -296,7 +311,7 @@ router.get('/:id/download-matrix', asyncHandler(async (req, res) => {
   res.download(rutaFinal, archivoCercano);
 }));
 
-// GET /api/executions/:id/log - Devuelve el texto plano de los logs
+// GET /api/executions/:id/log
 router.get('/:id/log', asyncHandler(async (req, res) => {
   const { id } = req.params;
   const execution = await prisma.executionHistory.findUnique({
@@ -312,7 +327,7 @@ router.get('/:id/log', asyncHandler(async (req, res) => {
   res.send(execution.logOutput || 'No hay logs registrados todavía...');
 }));
 
-// POST /api/executions - Inicia la ejecución
+// POST /api/executions
 router.post('/', asyncHandler(async (req, res) => {
   const { 
     scenarioIds, 
