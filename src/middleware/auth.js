@@ -25,8 +25,20 @@ async function verifyToken(req, res, next) {
     const dbUser = await prisma.user.findUnique({
       where: { id: payload.id },
       select: {
+        id: true,
+        name: true,
+        email: true,
         active: true,
+        squadId: true,
+        isTemporary: true,
+        accessExpiresAt: true,
         role: { include: { permissions: true } },
+        squad: {
+          include: {
+            projects: true,
+            chapterMember: true,
+          },
+        },
         projects: true,
         extraPermissions: {
           where: {
@@ -37,24 +49,89 @@ async function verifyToken(req, res, next) {
       },
     });
 
-    if (!dbUser || dbUser.active === false) {
+    if (!dbUser) {
+      return res.status(401).json({
+        code: "ACCOUNT_INACTIVE",
+        error: "Tu cuenta no existe o fue eliminada.",
+      });
+    }
+
+    const now = new Date();
+
+    // 1. Bloqueo automático si venció el acceso temporal (préstamo)
+    if (
+      dbUser.isTemporary &&
+      dbUser.accessExpiresAt &&
+      new Date(dbUser.accessExpiresAt) <= now
+    ) {
+      if (dbUser.active) {
+        await prisma.user.update({
+          where: { id: dbUser.id },
+          data: { active: false, reminderSentLevel: 4 },
+        });
+      }
+      return res.status(401).json({
+        code: "TEMPORARY_ACCESS_EXPIRED",
+        error:
+          "Tu acceso temporal (préstamo) ha vencido. Contacta al Admin de tu Squad para extenderlo o hacerlo permanente.",
+      });
+    }
+
+    if (dbUser.active === false) {
       return res.status(401).json({
         code: "ACCOUNT_INACTIVE",
         error: "Tu cuenta ha sido desactivada. Contacta al administrador.",
       });
     }
 
+    // 2. Detectar si actúa como Segundo Mando delegado de su Squad
+    const isDelegatedSquadAdmin =
+      Boolean(dbUser.squad) &&
+      dbUser.squad.delegateUserId === dbUser.id &&
+      Boolean(dbUser.squad.delegateUntil) &&
+      new Date(dbUser.squad.delegateUntil) > now;
+
+    const baseRoleName = (dbUser.role?.name || payload.role || "").toUpperCase();
+    const effectiveRole =
+      baseRoleName === "ADMIN"
+        ? "ADMIN"
+        : baseRoleName === "ADMIN_SQUAD" || isDelegatedSquadAdmin
+        ? "ADMIN_SQUAD"
+        : baseRoleName;
+
+    // 3. Herencia automática de proyectos a nivel de Squad + proyectos extra puntuales
+    const projectMap = new Map();
+    [...(dbUser.squad?.projects || []), ...(dbUser.projects || [])].forEach((proj) => {
+      projectMap.set(proj.id, proj);
+    });
+    const mergedProjects = Array.from(projectMap.values());
+
     const userContext = {
       ...payload,
-      role: dbUser.role?.name || payload.role,
+      id: dbUser.id,
+      name: dbUser.name,
+      email: dbUser.email,
+      squadId: dbUser.squadId,
+      squad: dbUser.squad,
+      isTemporary: dbUser.isTemporary,
+      accessExpiresAt: dbUser.accessExpiresAt,
+      role: effectiveRole,
+      baseRole: baseRoleName,
+      isDelegatedSquadAdmin,
       roleObj: dbUser.role,
       extraPermissions: dbUser.extraPermissions || [],
-      projects: dbUser.projects || [],
+      projects: mergedProjects,
     };
+
+    const basePermissions = getEffectivePermissions(userContext);
+    const squadAdminImplicitPerms =
+      effectiveRole === "ADMIN_SQUAD"
+        ? ["USUARIOS_GESTIONAR", "HISTORIAL_VER_SQUAD", "TICKETS_APROBAR_SQUAD"]
+        : [];
 
     req.user = {
       ...userContext,
-      permissions: getEffectivePermissions(userContext),
+      permissions: Array.from(new Set([...basePermissions, ...squadAdminImplicitPerms])),
     };
 
     next();
@@ -63,7 +140,7 @@ async function verifyToken(req, res, next) {
   }
 }
 
-// Uso: requireRole('ADMIN') o requireRole('ADMIN', 'QA')
+// Uso: requireRole('ADMIN') o requireRole('ADMIN', 'ADMIN_SQUAD')
 function requireRole(...roles) {
   return (req, res, next) => {
     if (!req.user || !roles.includes(req.user.role)) {
