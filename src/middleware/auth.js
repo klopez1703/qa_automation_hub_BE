@@ -26,6 +26,7 @@ async function verifyToken(req, res, next) {
       where: { id: payload.id },
       select: {
         active: true,
+        squad: { select: { id: true, name: true, active: true } },
         role: { include: { permissions: true } },
         projects: true,
         extraPermissions: {
@@ -48,6 +49,7 @@ async function verifyToken(req, res, next) {
       ...payload,
       role: dbUser.role?.name || payload.role,
       roleObj: dbUser.role,
+      squad: dbUser.squad ?? null,
       extraPermissions: dbUser.extraPermissions || [],
       projects: dbUser.projects || [],
     };

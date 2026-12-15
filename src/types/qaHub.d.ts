@@ -25,6 +25,7 @@ export interface AutomationSuite {
   folder: string;
   repositoryId: string;
   repositoryName: string;
+  squad: string;
   displayName: string;
   description: string;
   category: 'Web E2E' | 'API' | 'Appian' | 'Performance' | 'Mobile' | string;

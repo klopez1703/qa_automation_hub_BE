@@ -144,8 +144,20 @@ async function provider(url, options) {
   }
   providerCalls.push(endpoint);
 
-  if (endpoint === 'pipelines/7') return json({ id: 7, name: 'Suite Web', folder: '\\QA' });
+  if (endpoint === 'pipelines/7') return json({
+    id: 7, name: 'Suite Web', folder: '\\QA',
+    configuration: { repository: { id: 'repo-web', type: 'azureReposGit' } },
+  });
   if (endpoint === 'pipelines/9') return json({ id: 9, name: 'Otra suite', folder: '\\FueraQA' });
+  if (endpoint === 'git/repositories/repo-web') {
+    return json({ id: 'repo-web', name: 'Repo Web', defaultBranch: 'refs/heads/main' });
+  }
+  if (endpoint === 'git/repositories/repo-web/items') {
+    assert.equal(url.searchParams.get('path'), '/qa-portal.json');
+    assert.equal(url.searchParams.get('versionDescriptor.versionType'), 'branch');
+    assert.equal(url.searchParams.get('versionDescriptor.version'), 'main');
+    return json({ content: JSON.stringify({ squad: 'Web QA' }) });
+  }
   if (endpoint === 'test/runs') {
     const id = Number(url.searchParams.get('buildUri').split('/').at(-1));
     return json({ value: scenarios.get(id)?.tests ? [{ id: 1, build: { id } }] : [] });
@@ -203,7 +215,7 @@ before(async () => {
         const permissions = USER_PERMISSIONS.get(id);
         return permissions ? {
           active: true, role: { name: 'QA', permissions: permissions.map((action) => ({ action })) },
-          projects: [], extraPermissions: [],
+          squad: { id: 1, name: 'Web QA', active: true }, projects: [], extraPermissions: [],
         } : null;
       } },
     },

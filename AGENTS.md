@@ -37,7 +37,8 @@ No hay scripts de pruebas ni lint configurados en este `package.json`; no afirme
 ## Autenticación y autorización
 
 - Los endpoints protegidos deben aplicar `verifyToken` desde `src/middleware/auth.js`.
-- Usa `requireRole`, `requirePermission` y `requireProjectAccess` según la política del endpoint. Los permisos efectivos combinan permisos del rol y permisos individuales vigentes; el rol `ADMIN` tiene acceso global.
+- Usa `requireRole`, `requirePermission` y `requireProjectAccess` según la política del endpoint. Los permisos efectivos combinan permisos del rol y permisos individuales vigentes. En QA Hub, el rol `ADMIN` también está limitado por su squad activo. El acceso global del rol aplica fuera de QA Hub.
+- Resuelve el squad del usuario en cada solicitud mediante `User.squad`. Verifica el squad del pipeline con `/qa-portal.json` en la rama predeterminada protegida de su repositorio antes de consultar builds o reutilizar datos del catálogo.
 - La autorización del backend es obligatoria aunque exista una comprobación equivalente en la interfaz. No confíes en el rol, permisos o identificadores enviados por el cliente: obtén la identidad desde `req.user` y valida el acceso al recurso.
 - No incluyas hashes de contraseña ni secretos en respuestas, logs o tokens. Las claves y URLs de conexión se leen de variables de entorno (`JWT_SECRET`, `DATABASE_URL` y, opcionalmente, `PORT`); no las escribas en el código.
 

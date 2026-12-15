@@ -1,4 +1,5 @@
 const { AzureDevOpsError } = require('./azureDevOps.service');
+const { getActiveQaSquad } = require('./qaHub.service');
 const { createQaHubLogsService } = require('./qaHubLogs.service');
 const { loadRunResults } = require('./qaHubResults.service');
 const mapInBatches = require('../utils/mapInBatches');
@@ -121,7 +122,7 @@ function ensureCancelable(build) {
   }
 }
 
-function createQaHubRunService({ config, client, getQaPipeline, getPipelineForRun, listQaPipelines, audit }) {
+function createQaHubRunService({ config, client, getAuthorizedPipeline, getPipelineForRun, listAuthorizedPipelines, audit }) {
   const logs = createQaHubLogsService(client, config.pat);
   /** @type {Map<number, Promise<{ success: boolean }>>} */
   const pendingCancellations = new Map();
@@ -208,17 +209,18 @@ function createQaHubRunService({ config, client, getQaPipeline, getPipelineForRu
     return build;
   }
 
-  async function getScopedBuild(runId) {
+  async function getScopedBuild(runId, actor) {
+    if (!getActiveQaSquad(actor)) throw runNotFound();
     const build = await getBuild(runId);
-    const pipeline = await getQaPipeline(build.definition.id);
+    const pipeline = await getAuthorizedPipeline(build.definition.id, actor);
     if (!pipeline) throw runNotFound();
     return { build, pipeline };
   }
 
-  async function getBuildForLogs(runId, signal) {
+  async function getBuildForLogs(runId, actor, signal) {
     signal?.throwIfAborted();
     if (!isAzureId(runId)) throw new QaHubRunError(400, 'runId debe ser un entero positivo válido.');
-    const scoped = await getScopedBuild(runId);
+    const scoped = await getScopedBuild(runId, actor);
     signal?.throwIfAborted();
     const result = mapRunResult(scoped.build.result);
     if (scoped.build.status !== 'completed' || (result !== 'failed' && result !== 'partiallySucceeded')) {
@@ -228,30 +230,30 @@ function createQaHubRunService({ config, client, getQaPipeline, getPipelineForRu
   }
 
   /** @returns {Promise<import('../types/qaHub').RunLogsResponse>} */
-  async function getRunLogs(runId) {
-    const { build } = await getBuildForLogs(runId);
+  async function getRunLogs(runId, actor) {
+    const { build } = await getBuildForLogs(runId, actor);
     return logs.summarize(build);
   }
 
   /** @returns {Promise<import('../types/qaHub').RunLogPreviewResponse>} */
-  async function getRunLogPreview(runId, logId) {
+  async function getRunLogPreview(runId, logId, actor) {
     if (!isAzureId(logId)) throw new QaHubRunError(400, 'logId debe ser un entero positivo válido.');
-    const { build } = await getBuildForLogs(runId);
+    const { build } = await getBuildForLogs(runId, actor);
     const preview = await logs.preview(build, logId);
     if (!preview) throw new QaHubRunError(404, 'El log solicitado no está disponible para esta ejecución.');
     return preview;
   }
 
-  async function downloadRunLogs(runId, signal) {
-    const { build, pipeline } = await getBuildForLogs(runId, signal);
+  async function downloadRunLogs(runId, actor, signal) {
+    const { build, pipeline } = await getBuildForLogs(runId, actor, signal);
     const download = await logs.download(build, pipeline.name || build.definition.name, signal);
     if (!download) throw new QaHubRunError(404, 'No hay contenido de logs disponible para esta ejecución.');
     return download;
   }
 
   /** @returns {Promise<import('../types/qaHub').RunDetailResponse>} */
-  async function getRunResults(runId, { includeArtifacts = false } = {}) {
-    const { build, pipeline } = await getScopedBuild(runId);
+  async function getRunResults(runId, actor, { includeArtifacts = false } = {}) {
+    const { build, pipeline } = await getScopedBuild(runId, actor);
     const suiteName = [pipeline.name, build.definition.name].find((name) => typeof name === 'string' && name.trim());
     if (!suiteName) {
       throw new AzureDevOpsError('Azure DevOps devolvió un pipeline sin nombre válido.', {
@@ -265,8 +267,8 @@ function createQaHubRunService({ config, client, getQaPipeline, getPipelineForRu
     return { ...run, ...results };
   }
 
-  async function cancelScopedRun(runId) {
-    const { build } = await getScopedBuild(runId);
+  async function cancelScopedRun(build) {
+    const runId = build.id;
     if (isCancellationStarted(build)) return { success: true };
     ensureCancelable(build);
 
@@ -296,18 +298,19 @@ function createQaHubRunService({ config, client, getQaPipeline, getPipelineForRu
     });
   }
 
-  async function cancelRun(runId) {
+  async function cancelRun(runId, actor) {
+    const { build } = await getScopedBuild(runId, actor);
     const pending = pendingCancellations.get(runId);
     if (pending) return pending;
 
-    const cancellation = cancelScopedRun(runId).finally(() => pendingCancellations.delete(runId));
+    const cancellation = cancelScopedRun(build).finally(() => pendingCancellations.delete(runId));
     pendingCancellations.set(runId, cancellation);
     return cancellation;
   }
 
   /** @returns {Promise<import('../types/qaHub').PipelineRun[]>} */
-  async function listRuns({ pipelineId, limit }) {
-    const pipelines = (await listQaPipelines()).filter((pipeline) => pipelineId === undefined || pipeline.id === pipelineId);
+  async function listRuns({ pipelineId, limit }, actor) {
+    const pipelines = await listAuthorizedPipelines(actor, pipelineId);
     const pipelineNames = new Map(pipelines.map((pipeline) => [pipeline.id, pipeline.name]));
     if (pipelineNames.size === 0) return [];
 
@@ -340,7 +343,7 @@ function createQaHubRunService({ config, client, getQaPipeline, getPipelineForRu
 
   /** @returns {Promise<import('../types/qaHub').TriggerRunResponse>} */
   async function triggerRun(request, actor) {
-    const pipeline = await getPipelineForRun(request.pipelineId);
+    const pipeline = await getPipelineForRun(request.pipelineId, actor);
     if (pipeline === null) throw new QaHubRunError(404, 'Pipeline no encontrado en la carpeta de QA configurada.');
     if (pipeline.disabled) throw new QaHubRunError(409, 'El procesamiento de ejecuciones está deshabilitado para este pipeline en Azure DevOps.');
     const templateParameters = toAzureParameters(request.templateParameters, pipeline.parameters);

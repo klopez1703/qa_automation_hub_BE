@@ -1,13 +1,15 @@
 # Configuración de repositorios para el Centro de Automatizaciones QA
 
-El catálogo ya está disponible en el backend, en la rama **jeffer**. La última prueba real devolvió los dos pipelines de la raíz de Azure DevOps y sus últimas ejecuciones. Para ambos pipelines, Azure DevOps devolvió **404** al consultar los archivos de metadatos e inventario, por lo que el catálogo usó valores por defecto.
+QA Hub muestra los pipelines de la carpeta QA que pertenecen al squad activo del usuario en el portal. Esta regla también aplica al rol **ADMIN** y al historial de ejecuciones.
 
 ## Qué configurar en cada repositorio de automatización
 
-1. Identifica el repositorio **Azure Repos Git** asociado al pipeline y su rama predeterminada.
-2. Agrega **qa-portal.json** y **test-inventory.json** a la raíz de ese repositorio y publica ambos en su rama predeterminada. El catálogo consulta las rutas **/qa-portal.json** y **/test-inventory.json**.
-3. Si varios pipelines comparten repositorio, compartirán los dos archivos. Cada pipeline debe poder consumir los parámetros que ese repositorio anuncia.
-4. Adapta los ejemplos a los parámetros, rutas y casos reales de tu automatización.
+1. Identifica el repositorio **Azure Repos Git** asociado al pipeline y su rama predeterminada protegida.
+2. En el portal, abre **Usuarios y Squads → Squads** y copia el nombre del squad activo tal como aparece en la lista. Revisa en **Usuarios** que cada persona tenga asignado ese squad.
+3. Escribe el nombre en el campo **squad** de **qa-portal.json**. El backend recorta los espacios de los extremos y compara el nombre respetando mayúsculas y tildes.
+4. Publica **qa-portal.json** y, si dispones de un inventario, **test-inventory.json** en la raíz de la rama predeterminada. Varios pipelines del mismo repositorio comparten esos archivos y su asignación de squad. El backend lee la asignación desde esa rama incluso cuando el usuario ejecuta otra.
+
+Los archivos de [ejemplo para Azure DevOps Test Plan Import](ejemplos-qa-hub/azure-devops-test-plan-import/) y [ejemplo para Excel Import Orchestrator](ejemplos-qa-hub/excel-import-orchestrator/) usan nombres ilustrativos que comienzan con **REEMPLAZAR**. Sustituye esos nombres por los del portal y adapta los parámetros, rutas y casos a tu automatización.
 
 ### qa-portal.json
 
@@ -19,7 +21,7 @@ Describe la suite y los parámetros que el catálogo expone para configurar una 
   "description": "Valida transferencias y el estado de las operaciones.",
   "category": "Web E2E",
   "stack": ["Playwright", "TypeScript"],
-  "squad": "Adquirencia"
+  "squad": "REEMPLAZAR_POR_NOMBRE_EXACTO_DEL_SQUAD",
   "estimatedDurationMin": 6,
   "parameters": [
     {
@@ -52,6 +54,7 @@ Describe la suite y los parámetros que el catálogo expone para configurar una 
 | Campo | Cómo llenarlo |
 |---|---|
 | **displayName** | Nombre de la suite en el portal. Si se omite, el catálogo usa el nombre del pipeline. |
+| **squad** | Nombre obligatorio del squad en **Usuarios y Squads**. Usa el valor exacto registrado en el portal. |
 | **description** | Resumen breve de lo que prueba la suite. Si se omite, queda vacío. |
 | **category** | Categoría como **Web E2E**, **API**, **Appian**, **Performance** o **Mobile**. Si se omite, queda **Sin clasificar**. |
 | **stack** | Arreglo de tecnologías. Si se omite, queda vacío. |
@@ -85,7 +88,9 @@ Enumera los casos que la suite puede ejecutar. Guarda una entrada por caso, con 
 }
 ~~~
 
-El catálogo acepta también un arreglo de casos directamente en la raíz del JSON. Si el archivo falta, devuelve un inventario vacío. Los dos archivos deben ser JSON válido. Si alguno tiene una estructura inválida, el catálogo devuelve **HTTP 502** con el nombre del archivo y el ID del pipeline.
+El catálogo acepta también un arreglo de casos directamente en la raíz del JSON. Si **test-inventory.json** falta, devuelve un inventario vacío. Si el inventario o los metadatos de ejecución de un pipeline autorizado tienen una estructura inválida, el catálogo devuelve **HTTP 502** con el nombre del archivo y el ID del pipeline.
+
+Un **qa-portal.json** ausente, con JSON inválido o con un **squad** ausente o inválido deja al pipeline fuera del alcance. El backend registra la causa de configuración con el ID del pipeline. El catálogo devuelve `suites: []` cuando el usuario carece de squad activo o de pipelines asignados.
 
 ## Qué revisar en el YAML de Azure Pipelines
 
@@ -143,7 +148,7 @@ steps:
 | **ADO_PROJECT** | Nombre o ID del proyecto que contiene los pipelines. |
 | **ADO_PAT** | PAT con lectura de Code y Agent Pools, y acceso a Build. Para el disparo, usa **Build (Read & execute)** y una cuenta con permiso para encolar el pipeline. Para el detalle por caso, agrega **Test Management (Read)**. Guárdalo en el entorno local o en el gestor de secretos del despliegue. |
 | **ADO_QA_FOLDER** | Ruta exacta de la carpeta en Azure Pipelines. Para los dos pipelines actuales en la raíz, usa el valor que se muestra abajo. |
-| **ADO_CATALOG_TTL_MS** | Opcional. La caché dura **300000** ms de forma predeterminada. |
+| **ADO_CATALOG_TTL_MS** | Opcional. La caché de cada squad dura **300000** ms de forma predeterminada. Cada solicitud verifica el alcance vigente antes de reutilizarla. |
 | **ADO_REQUEST_TIMEOUT_MS** | Opcional. El tiempo de espera es **10000** ms de forma predeterminada. |
 
 ~~~dotenv
@@ -175,11 +180,13 @@ La ruta **POST /api/qa-hub/runs/trigger** encola una ejecución real. Usa el **p
 }
 ~~~
 
-Se acepta también el nombre corto de la rama, por ejemplo **main**. Envía los parámetros obligatorios y representa todos los valores del cuerpo como texto. Si el pipeline todavía carece de **qa-portal.json**, envía **templateParameters** como un objeto vacío para usar los valores predeterminados del YAML.
+Se acepta también el nombre corto de la rama, por ejemplo **main**. Envía los parámetros obligatorios y representa todos los valores del cuerpo como texto. Si el **qa-portal.json** del pipeline autorizado declara una lista de parámetros vacía u omite ese campo, envía **templateParameters** como un objeto vacío para usar los valores predeterminados del YAML.
 
 La respuesta incluye **runId**, **pipelineId**, **state**, **webUrl** y **triggeredAt**. La auditoría registra el usuario autenticado y la rama antes de solicitar el disparo, y asocia el **runId** cuando Azure lo confirma. Si el portal devuelve que Azure no confirmó la operación, consulta las ejecuciones del pipeline antes de volver a enviar la solicitud.
 
 ## Consulta de ejecuciones
+
+El historial se filtra por la asignación actual del pipeline antes de aplicar `limit`, incluso si el build se ejecutó en otra rama o el pipeline cambió de squad posteriormente. Si el usuario carece de squad activo, o si el `pipelineId` filtrado queda fuera de su alcance, el listado devuelve **HTTP 200** con `[]`. Las operaciones directas sobre pipelines o ejecuciones fuera del alcance devuelven **HTTP 404**.
 
 La ruta **GET /api/qa-hub/runs** devuelve un arreglo con las ejecuciones de la carpeta configurada en **ADO_QA_FOLDER**. Muestra primero las en cola, en progreso o en cancelación y completa el listado con el historial reciente. Cada grupo se ordena desde la ejecución más reciente. Usa **pipelineId** para filtrar por una suite y **limit** para solicitar entre 1 y 100 ejecuciones. El valor predeterminado es 20. Por ejemplo, **GET /api/qa-hub/runs?pipelineId=12&limit=20**.
 

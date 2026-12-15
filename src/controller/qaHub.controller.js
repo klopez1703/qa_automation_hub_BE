@@ -17,9 +17,9 @@ function getQaHub() {
     const runs = createQaHubRunService({
       config,
       client,
-      getQaPipeline: catalog.getQaPipeline,
+      getAuthorizedPipeline: catalog.getAuthorizedPipeline,
       getPipelineForRun: catalog.getPipelineForRun,
-      listQaPipelines: catalog.listQaPipelines,
+      listAuthorizedPipelines: catalog.listAuthorizedPipelines,
       audit: prisma.qaHubRunAudit,
     });
     qaHub = { ...catalog, ...runs };
@@ -48,7 +48,7 @@ async function getCatalog(req, res) {
   }
 
   try {
-    const catalog = await getQaHub().getCatalog({ refresh: refresh === 'true' });
+    const catalog = await getQaHub().getCatalog(req.user, { refresh: refresh === 'true' });
     return res.set('Cache-Control', 'private, no-store').json(catalog);
   } catch (error) {
     return sendQaHubError(res, error);
@@ -68,7 +68,7 @@ async function triggerRun(req, res) {
 async function listRuns(req, res) {
   try {
     const query = readRunsQuery(req.query);
-    const runs = await getQaHub().listRuns(query);
+    const runs = await getQaHub().listRuns(query, req.user);
     return res.set('Cache-Control', 'private, no-store').json(runs);
   } catch (error) {
     return sendQaHubError(res, error);
@@ -79,7 +79,7 @@ async function getRunResults(req, res) {
   try {
     const runId = readRunId(req.params.runId);
     const includeArtifacts = hasPermission(req.user, 'EVIDENCIA_DESCARGAR');
-    const detail = await getQaHub().getRunResults(runId, { includeArtifacts });
+    const detail = await getQaHub().getRunResults(runId, req.user, { includeArtifacts });
     return res.set('Cache-Control', 'private, no-store').json(detail);
   } catch (error) {
     return sendQaHubError(res, error);
@@ -89,7 +89,7 @@ async function getRunResults(req, res) {
 async function getRunLogs(req, res) {
   try {
     const runId = readRunId(req.params.runId);
-    return res.json(await getQaHub().getRunLogs(runId));
+    return res.json(await getQaHub().getRunLogs(runId, req.user));
   } catch (error) {
     return sendQaHubError(res, error);
   }
@@ -99,7 +99,7 @@ async function getRunLogPreview(req, res) {
   try {
     const runId = readRunId(req.params.runId);
     const logId = readLogId(req.params.logId);
-    return res.json(await getQaHub().getRunLogPreview(runId, logId));
+    return res.json(await getQaHub().getRunLogPreview(runId, logId, req.user));
   } catch (error) {
     return sendQaHubError(res, error);
   }
@@ -116,7 +116,7 @@ async function downloadRunLogs(req, res) {
 
   try {
     const runId = readRunId(req.params.runId);
-    download = await getQaHub().downloadRunLogs(runId, controller.signal);
+    download = await getQaHub().downloadRunLogs(runId, req.user, controller.signal);
     controller.signal.throwIfAborted();
     res.set({
       'Content-Type': 'text/plain; charset=utf-8',
@@ -135,7 +135,7 @@ async function downloadRunLogs(req, res) {
 async function cancelRun(req, res) {
   try {
     const runId = readRunId(req.params.runId);
-    const cancellation = await getQaHub().cancelRun(runId);
+    const cancellation = await getQaHub().cancelRun(runId, req.user);
     return res.json(cancellation);
   } catch (error) {
     return sendQaHubError(res, error);

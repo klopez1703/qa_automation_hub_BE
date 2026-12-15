@@ -1,7 +1,8 @@
+const { createHash } = require('node:crypto');
 const { normalizeQaFolder, readAzureDevOpsConfig } = require('../config/azureDevOps');
 const { AzureDevOpsError, createAzureDevOpsClient } = require('./azureDevOps.service');
 const mapInBatches = require('../utils/mapInBatches');
-const { mapRunResult } = require('../utils/qaHubRun');
+const { isAzureId, mapRunResult } = require('../utils/qaHubRun');
 
 const AZURE_GIT_TYPES = new Set(['azurereposgit', 'tfsgit']);
 const PARAMETER_TYPES = new Set(['select', 'text', 'boolean']);
@@ -17,22 +18,44 @@ function invalidResponse(message) {
   return new AzureDevOpsError(message, { code: 'ADO_INVALID_RESPONSE' });
 }
 
-async function readRepoJson(client, repositoryPath, filename, pipelineId) {
-  let item;
+function getActiveQaSquad(actor) {
+  const squad = actor?.squad;
+  return isAzureId(squad?.id) && squad.active === true && isText(squad.name) ? squad : null;
+}
+
+async function getIfPresent(client, path, options) {
   try {
-    ({ data: item } = await client.request(repositoryPath + '/items', {
-      organization: true,
-      query: { path: '/' + filename, includeContent: true, '$format': 'json' },
-    }));
+    return (await client.request(path, options)).data;
   } catch (error) {
-    if (error instanceof AzureDevOpsError && error.upstreamStatus === 404) return undefined;
+    if (error instanceof AzureDevOpsError && error.upstreamStatus === 404) return null;
     throw error;
   }
+}
 
+class InvalidRepoJson extends AzureDevOpsError {
+  constructor(filename, pipelineId) {
+    super(filename + ' tiene un formato inválido en el pipeline ' + pipelineId + '.', {
+      code: 'ADO_INVALID_RESPONSE',
+    });
+  }
+}
+
+async function readRepoJson(client, repositoryPath, branch, filename, pipelineId) {
+  const item = await getIfPresent(client, repositoryPath + '/items', {
+    organization: true,
+    query: {
+      path: '/' + filename,
+      includeContent: true,
+      '$format': 'json',
+      'versionDescriptor.versionType': 'branch',
+      'versionDescriptor.version': branch,
+    },
+  });
+  if (item === null) return undefined;
   try {
     return JSON.parse(item.content.replace(/^\uFEFF/, ''));
   } catch {
-    throw invalidManifest(filename, pipelineId);
+    throw new InvalidRepoJson(filename, pipelineId);
   }
 }
 
@@ -41,9 +64,6 @@ function invalidManifest(filename, pipelineId) {
 }
 
 function readMetadata(manifest, pipelineId) {
-  if (manifest === undefined) return {};
-  if (!isRecord(manifest)) throw invalidManifest('qa-portal.json', pipelineId);
-
   const { displayName, description, category, stack, estimatedDurationMin, parameters } = manifest;
   if (
     (displayName !== undefined && !isText(displayName)) ||
@@ -87,53 +107,48 @@ function readTestCases(inventory, pipelineId) {
   });
 }
 
-async function getPipelineRepository(client, pipelineId, configuration, buildDefinition = undefined) {
-  const yamlPath = configuration?.path;
-  let repository = configuration?.repository;
-
-  if (!isText(repository?.id) || !isText(repository?.type) || (configuration.type === 'yaml' && !isText(yamlPath))) {
-    const definition = buildDefinition ?? (await client.request('_apis/build/definitions/' + pipelineId)).data;
-    repository = definition?.repository ?? repository;
-  }
-
-  return repository;
+function excludePipeline(pipelineId, reason) {
+  console.warn('Pipeline fuera del alcance de QA Hub por configuración.', { pipelineId, reason });
+  return null;
 }
 
-function getAzureRepositoryPath(repository) {
-  if (isText(repository?.id) && isText(repository.type) && AZURE_GIT_TYPES.has(repository.type.toLowerCase())) {
-    return '_apis/git/repositories/' + encodeURIComponent(repository.id);
+async function loadRepositoryScope(client, repositoryId, pipelineId) {
+  const path = '_apis/git/repositories/' + encodeURIComponent(repositoryId);
+  const info = await getIfPresent(client, path, { organization: true });
+  if (!info) return { reason: 'repositorio_no_encontrado' };
+  if (!isText(info.id) || info.id.toLowerCase() !== repositoryId.toLowerCase() || !isText(info.name)) {
+    throw invalidResponse('Azure DevOps devolvió un repositorio inválido para el pipeline ' + pipelineId + '.');
   }
+  const ref = info.defaultBranch;
+  if (typeof ref !== 'string' || !/^refs\/heads\/\S+$/.test(ref)) {
+    return { reason: 'rama_predeterminada_no_identificada' };
+  }
+  const branch = ref.slice('refs/heads/'.length);
+  let manifest;
+  try {
+    manifest = await readRepoJson(client, path, branch, 'qa-portal.json', pipelineId);
+  } catch (error) {
+    if (error instanceof InvalidRepoJson) return { reason: 'manifiesto_json_invalido' };
+    throw error;
+  }
+  if (manifest === undefined) return { reason: 'manifiesto_ausente' };
+  if (!isRecord(manifest)) return { reason: 'manifiesto_estructura_invalida' };
+  if (!isText(manifest.squad)) return { reason: 'squad_ausente_o_invalido' };
+
+  return { info, path, branch, manifest, squad: manifest.squad.trim() };
 }
 
-/** @returns {Promise<import('../types/qaHub').AutomationSuite>} */
-async function loadSuite(client, pipeline, lastRun) {
-  const { data: detail } = await client.request('_apis/pipelines/' + pipeline.id);
-  let repository = await getPipelineRepository(client, pipeline.id, detail?.configuration);
-  const repositoryPath = getAzureRepositoryPath(repository);
-
-  let metadata = {};
-  let testCases = [];
-  if (repositoryPath) {
-    const [{ data: info }, manifest, inventory] = await Promise.all([
-      client.request(repositoryPath, { organization: true }),
-      readRepoJson(client, repositoryPath, 'qa-portal.json', pipeline.id),
-      readRepoJson(client, repositoryPath, 'test-inventory.json', pipeline.id),
-    ]);
-
-    if (!isText(info?.id) || !isText(info.name)) {
-      throw invalidResponse('Azure DevOps devolvió un repositorio inválido para el pipeline ' + pipeline.id + '.');
-    }
-    repository = info;
-    metadata = readMetadata(manifest, pipeline.id);
-    testCases = readTestCases(inventory, pipeline.id);
-  }
-
+/** @returns {import('../types/qaHub').AutomationSuite} */
+function makeSuite(pipeline, repository, inventory, lastRun) {
+  const metadata = readMetadata(repository.manifest, pipeline.id);
+  const testCases = readTestCases(inventory, pipeline.id);
   return {
     pipelineId: pipeline.id,
     pipelineName: pipeline.name,
     folder: normalizeQaFolder(pipeline.folder),
-    repositoryId: isText(repository?.id) ? repository.id : '',
-    repositoryName: isText(repository?.name) ? repository.name : '',
+    repositoryId: repository.info.id,
+    repositoryName: repository.info.name,
+    squad: repository.squad,
     displayName: metadata.displayName ?? pipeline.name,
     description: metadata.description ?? '',
     category: metadata.category ?? 'Sin clasificar',
@@ -147,14 +162,14 @@ async function loadSuite(client, pipeline, lastRun) {
   };
 }
 
-async function loadLatestRuns(client, pipelines) {
+async function loadLatestRuns(client, pipelineIds) {
   /** @type {Map<number, NonNullable<import('../types/qaHub').AutomationSuite['lastRun']>>} */
   const latestRuns = new Map();
-  for (let i = 0; i < pipelines.length; i += BUILD_BATCH_SIZE) {
-    const pipelineIds = pipelines.slice(i, i + BUILD_BATCH_SIZE).map((pipeline) => pipeline.id);
+  for (let i = 0; i < pipelineIds.length; i += BUILD_BATCH_SIZE) {
+    const batch = new Set(pipelineIds.slice(i, i + BUILD_BATCH_SIZE));
     const builds = await client.list('_apis/build/builds', {
       query: {
-        definitions: pipelineIds.join(','),
+        definitions: [...batch].join(','),
         statusFilter: 'completed',
         maxBuildsPerDefinition: 1,
         queryOrder: 'finishTimeDescending',
@@ -162,6 +177,7 @@ async function loadLatestRuns(client, pipelines) {
     });
     for (const build of builds) {
       const pipelineId = build.definition?.id;
+      if (!batch.has(pipelineId)) continue;
       if (!Number.isSafeInteger(build.id) || !isText(build.finishTime) || !Number.isFinite(Date.parse(build.finishTime))) {
         throw invalidResponse('Azure DevOps devolvió una ejecución completada inválida.');
       }
@@ -201,39 +217,17 @@ async function loadAgentsStatus(client) {
 }
 
 function createQaHubService(config = readAzureDevOpsConfig(), client = createAzureDevOpsClient(config)) {
-  let cached;
-  let pending;
+  const catalogBySquad = new Map();
   const folder = normalizeQaFolder(config.qaFolder).toLowerCase();
   const isQaFolder = (candidate) => normalizeQaFolder(candidate).toLowerCase() === folder;
 
   async function getQaPipeline(pipelineId) {
-    let detail;
-    try {
-      ({ data: detail } = await client.request('_apis/pipelines/' + pipelineId));
-    } catch (error) {
-      if (error instanceof AzureDevOpsError && error.upstreamStatus === 404) return null;
-      throw error;
-    }
-
+    const detail = await getIfPresent(client, '_apis/pipelines/' + pipelineId);
+    if (detail === null) return null;
     if (detail?.id !== pipelineId || typeof detail.folder !== 'string') {
       throw invalidResponse('Azure DevOps devolvió un detalle de pipeline inválido.');
     }
     return isQaFolder(detail.folder) ? detail : null;
-  }
-
-  /** @returns {Promise<{ disabled: boolean, parameters: import('../types/qaHub').PipelineParameterOption[] } | null>} */
-  async function getPipelineForRun(pipelineId) {
-    const detail = await getQaPipeline(pipelineId);
-    if (!detail) return null;
-    const { data: definition } = await client.request('_apis/build/definitions/' + pipelineId);
-    if (definition?.queueStatus === 'disabled') return { disabled: true, parameters: [] };
-
-    const repository = await getPipelineRepository(client, pipelineId, detail.configuration, definition);
-    const repositoryPath = getAzureRepositoryPath(repository);
-    if (!repositoryPath) return { disabled: false, parameters: [] };
-
-    const manifest = await readRepoJson(client, repositoryPath, 'qa-portal.json', pipelineId);
-    return { disabled: false, parameters: readMetadata(manifest, pipelineId).parameters ?? [] };
   }
 
   async function listQaPipelines() {
@@ -245,33 +239,117 @@ function createQaHubService(config = readAzureDevOpsConfig(), client = createAzu
     });
   }
 
-  /** @returns {Promise<import('../types/qaHub').CatalogResponse>} */
-  async function loadCatalog() {
-    const pipelines = await listQaPipelines();
+  async function resolveAuthorizedPipelines(actor, pipelineId) {
+    const squad = getActiveQaSquad(actor);
+    if (!squad) return [];
+    const repos = new Map();
+    const ids = pipelineId === undefined ? (await listQaPipelines()).map(({ id }) => id) : [pipelineId];
+    const resolved = await mapInBatches(ids, REQUEST_BATCH_SIZE, async (id) => {
+      const pipeline = await getQaPipeline(id);
+      if (!pipeline) return null;
 
+      const configured = pipeline.configuration?.repository;
+      let definition;
+      let repository = configured;
+      if (!isText(configured?.id) || !isText(configured?.type)) {
+        definition = await getIfPresent(client, '_apis/build/definitions/' + id);
+        repository = definition?.repository;
+        if (isText(configured?.id) && isText(repository?.id)
+          && configured.id.toLowerCase() !== repository.id.toLowerCase()) {
+          return excludePipeline(id, 'repositorio_no_coincide_con_el_pipeline');
+        }
+      }
+      if (!isText(repository?.id) || !isText(repository.type) || !AZURE_GIT_TYPES.has(repository.type.toLowerCase())) {
+        return excludePipeline(id, 'repositorio_azure_git_no_identificado');
+      }
+
+      const key = repository.id.toLowerCase();
+      if (!repos.has(key)) repos.set(key, loadRepositoryScope(client, repository.id, id));
+      const scope = await repos.get(key);
+      if (scope.reason) return excludePipeline(id, scope.reason);
+      return scope.squad === squad.name ? { pipeline, repository: scope, definition } : null;
+    });
+    return resolved.filter(Boolean);
+  }
+
+  async function getAuthorizedPipeline(pipelineId, actor) {
+    const [entry] = await resolveAuthorizedPipelines(actor, pipelineId);
+    return entry?.pipeline ?? null;
+  }
+
+  async function listAuthorizedPipelines(actor, pipelineId) {
+    return (await resolveAuthorizedPipelines(actor, pipelineId)).map(({ pipeline }) => pipeline);
+  }
+
+  /** @returns {Promise<{ disabled: boolean, parameters: import('../types/qaHub').PipelineParameterOption[] } | null>} */
+  async function getPipelineForRun(pipelineId, actor) {
+    const [entry] = await resolveAuthorizedPipelines(actor, pipelineId);
+    if (!entry) return null;
+    const definition = entry.definition ?? await getIfPresent(client, '_apis/build/definitions/' + pipelineId);
+    if (!definition) return null;
+    if (definition.queueStatus === 'disabled') return { disabled: true, parameters: [] };
+    return { disabled: false, parameters: readMetadata(entry.repository.manifest, pipelineId).parameters ?? [] };
+  }
+
+  /** @returns {Promise<import('../types/qaHub').CatalogResponse>} */
+  async function loadCatalog(entries) {
+    const inventories = new Map();
     const [suites, agentsStatus] = await Promise.all([
-      loadLatestRuns(client, pipelines).then((latestRuns) => mapInBatches(pipelines, REQUEST_BATCH_SIZE, (pipeline) => (
-        loadSuite(client, pipeline, latestRuns.get(pipeline.id))
-      ))),
+      loadLatestRuns(client, entries.map(({ pipeline }) => pipeline.id)).then((latestRuns) => (
+        mapInBatches(entries, REQUEST_BATCH_SIZE, async ({ pipeline, repository }) => {
+          const { path, branch } = repository;
+          if (!inventories.has(path)) {
+            inventories.set(path, readRepoJson(client, path, branch, 'test-inventory.json', pipeline.id));
+          }
+          return makeSuite(pipeline, repository, await inventories.get(path), latestRuns.get(pipeline.id));
+        })
+      )),
       loadAgentsStatus(client),
     ]);
-
-    const now = Date.now();
-    const response = { suites, agentsStatus, cachedAt: new Date(now).toISOString() };
-    cached = { response, expiresAt: now + config.catalogTtlMs };
-    return response;
+    return { suites, agentsStatus, cachedAt: new Date().toISOString() };
   }
 
   /** @returns {Promise<import('../types/qaHub').CatalogResponse>} */
-  async function getCatalog({ refresh = false } = {}) {
-    if (pending) return pending;
-    if (!refresh && cached && Date.now() < cached.expiresAt) return cached.response;
+  async function getCatalog(actor, { refresh = false } = {}) {
+    const squad = getActiveQaSquad(actor);
+    const entries = await resolveAuthorizedPipelines(actor);
+    if (!entries.length) {
+      if (squad) catalogBySquad.delete(squad.id);
+      return { suites: [], agentsStatus: { total: 0, available: 0, busy: 0 }, cachedAt: new Date().toISOString() };
+    }
 
-    pending = loadCatalog().finally(() => { pending = undefined; });
-    return pending;
+    // La autorización siempre precede a la lectura de caché o a la espera de una carga pendiente.
+    const key = createHash('sha256').update(JSON.stringify([
+      squad.name,
+      entries.map(({ pipeline, repository }) => [
+        pipeline.id, pipeline.name, pipeline.folder, repository.info.id, repository.info.name,
+        repository.branch, repository.manifest,
+      ]),
+    ])).digest('hex');
+    const now = Date.now();
+    for (const [id, entry] of catalogBySquad) {
+      if (!entry.pending && entry.expiresAt <= now) catalogBySquad.delete(id);
+    }
+    const prior = catalogBySquad.get(squad.id);
+    if (prior?.key === key) {
+      if (prior.pending) return prior.pending;
+      if (!refresh) return prior.response;
+    }
+
+    const entry = { key, pending: null, response: null, expiresAt: 0 };
+    catalogBySquad.set(squad.id, entry);
+    entry.pending = loadCatalog(entries).then((response) => {
+      entry.response = response;
+      entry.expiresAt = Date.now() + config.catalogTtlMs;
+      return response;
+    }).finally(() => {
+      entry.pending = null;
+      if (!entry.response && catalogBySquad.get(squad.id) === entry) catalogBySquad.delete(squad.id);
+    });
+    return entry.pending;
   }
 
-  return { getCatalog, getQaPipeline, getPipelineForRun, listQaPipelines };
+  return { getCatalog, getAuthorizedPipeline, getPipelineForRun, listAuthorizedPipelines };
 }
 
-module.exports = { createQaHubService };
+module.exports = { createQaHubService, getActiveQaSquad };
