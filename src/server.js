@@ -13,6 +13,7 @@ const executionsRoutes = require('./routes/executions.routes');
 const usersRoutes = require('./routes/users.routes');
 const matrixRoutes = require('./routes/matrix.routes');
 const deviceRoutes = require('./routes/devices.routes');
+const qaHubRoutes = require('./routes/qaHub.routes');
 const ticketsRoutes = require('./routes/tickets.routes');
 const projectsRoutes = require('./routes/projects.routes');
 const squadGovernanceRoutes = require('./routes/squadGovernance.routes');
@@ -35,8 +36,9 @@ app.use('/api/executions', executionsRoutes);
 app.use('/api/users', usersRoutes);
 app.use('/api/matrix', matrixRoutes);
 app.use('/api/device', deviceRoutes);
-app.use('/api/tickets', ticketsRoutes);
-app.use('/api/projects', projectsRoutes);
+app.use("/api/tickets", ticketsRoutes);
+app.use("/api/projects", projectsRoutes);
+app.use('/api/qa-hub', qaHubRoutes);
 app.use('/api/squad-governance', squadGovernanceRoutes);
 
 app.use((err, req, res, next) => {

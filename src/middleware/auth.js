@@ -29,6 +29,7 @@ async function verifyToken(req, res, next) {
         name: true,
         email: true,
         active: true,
+        squad: { select: { id: true, name: true, active: true } },
         squadId: true,
         isTemporary: true,
         accessExpiresAt: true,
@@ -119,6 +120,7 @@ async function verifyToken(req, res, next) {
       baseRole: baseRoleName,
       isDelegatedSquadAdmin,
       roleObj: dbUser.role,
+      squad: dbUser.squad ?? null,
       extraPermissions: dbUser.extraPermissions || [],
       projects: mergedProjects,
     };
