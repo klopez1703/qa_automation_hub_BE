@@ -11,6 +11,30 @@ const path = require('path');
 const router = express.Router();
 router.use(verifyToken);
 
+// Helper para extraer pasos desde logOutput si una corrida histórica tiene steps = null
+function extractStepsFromLog(logOutput = '') {
+  if (!logOutput) return [];
+  const lines = String(logOutput)
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        /^(\[?PASO|STEP|\d+[\.\)\-]|Given|When|Then|And|Dado|Cuando|Entonces|Y\b|Escenario|Scenario)/i.test(
+          l
+        ) && !/^={3,}/.test(l)
+    );
+
+  return lines.map((line, index) => ({
+    numero: index + 1,
+    stepNumber: index + 1,
+    nombre: line,
+    name: line,
+    descripcion: line,
+    estado: /error|fail|fallo|exception|timeout/i.test(line) ? 'FALLO' : 'EXITO',
+    status: /error|fail|fallo|exception|timeout/i.test(line) ? 'FALLO' : 'EXITO',
+  }));
+}
+
 function parseExecutionParams(rawParams) {
   if (!rawParams) return {};
   if (typeof rawParams === 'object') return rawParams;
@@ -238,19 +262,60 @@ router.get('/:id/details', async (req, res) => {
       return res.status(403).json({ error: 'No tienes permiso para ver el detalle de esta ejecución.' });
     }
 
+    const parsedParams = parseExecutionParams(execution.parameters);
     let stepsList = [];
+
+    // 1. Intentar desde columna `steps` de BD
     if (execution.steps) {
-      stepsList = typeof execution.steps === 'string' ? JSON.parse(execution.steps) : execution.steps;
-    } else {
-      const jsonPath = path.join(__dirname, '../../../pos_screenplay_framework/resultado_matriz.json');
-      if (fs.existsSync(jsonPath)) {
-        const pyData = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-        stepsList = pyData.pasos || [];
+      try {
+        const parsed =
+          typeof execution.steps === 'string' ? JSON.parse(execution.steps) : execution.steps;
+        if (Array.isArray(parsed)) stepsList = parsed;
+      } catch {
+        stepsList = [];
       }
+    }
+
+    // 2. Intentar desde pasos guardados dentro de `parameters`
+    if (stepsList.length === 0 && Array.isArray(parsedParams.pasos)) {
+      stepsList = parsedParams.pasos;
+    }
+
+    // 3. Intentar leer resultado_matriz.json (buscando en rutas posibles del proyecto)
+    if (stepsList.length === 0) {
+      const candidatePaths = [
+        path.join(__dirname, '../../pos_screenplay_framework/resultado_matriz.json'),
+        path.join(__dirname, '../../../pos_screenplay_framework/resultado_matriz.json'),
+        path.join(process.cwd(), 'pos_screenplay_framework/resultado_matriz.json'),
+        path.join(process.cwd(), '../pos_screenplay_framework/resultado_matriz.json'),
+      ];
+
+      const foundJsonPath = candidatePaths.find((p) => fs.existsSync(p));
+      if (foundJsonPath) {
+        try {
+          const pyData = JSON.parse(fs.readFileSync(foundJsonPath, 'utf8'));
+          const rawPasos = pyData.pasos || pyData.steps || [];
+          if (Array.isArray(rawPasos) && rawPasos.length > 0) {
+            stepsList = rawPasos;
+          }
+        } catch {
+          // Ignorar JSON corrupto
+        }
+      }
+    }
+
+    // 4. Respaldo final: reconstruir pasos desde logOutput para corridas históricas sin JSON
+    if (stepsList.length === 0 && execution.logOutput) {
+      stepsList = extractStepsFromLog(execution.logOutput);
     }
 
     res.json({
       ...execution,
+      scenarioName:
+        execution.scenario?.name ||
+        parsedParams._nombreEscenario ||
+        parsedParams.scenarioName ||
+        'Escenario ejecutado',
       steps: stepsList,
     });
   } catch (error) {
@@ -329,19 +394,19 @@ router.get('/:id/log', asyncHandler(async (req, res) => {
 
 // POST /api/executions
 router.post('/', asyncHandler(async (req, res) => {
-  const { 
-    scenarioIds, 
-    executionType, 
-    connection, 
-    parameters, 
-    history, 
-    escenarios, 
-    moduleName,     
+  const {
+    scenarioIds,
+    executionType,
+    connection,
+    parameters,
+    history,
+    escenarios,
+    moduleName,
     submoduleName,
-    rutaMatrizCargada 
+    rutaMatrizCargada,
   } = req.body;
-  
-  const userId = req.user.id;
+
+  const userId = Number(req.user.id);
 
   if (!scenarioIds || !Array.isArray(scenarioIds) || scenarioIds.length === 0) {
     return res.status(400).json({ error: 'scenarioIds es obligatorio y debe ser un arreglo.' });
@@ -350,55 +415,108 @@ router.post('/', asyncHandler(async (req, res) => {
   const executionsCreated = [];
 
   for (const id of scenarioIds) {
+    const numericId = Number(id);
+    const dbScenario =
+      !isNaN(numericId) && numericId > 0
+        ? await prisma.scenario.findUnique({ where: { id: numericId } }).catch(() => null)
+        : null;
+
+    const matchedEscenario = Array.isArray(escenarios)
+      ? escenarios.find((e) => String(e.id) === String(id) || String(e.codigo) === String(id))
+      : null;
+
+    const enrichedParams = {
+      ...(parameters || {}),
+      _codigoEscenarioEjecutado: id,
+      _nombreEscenario:
+        dbScenario?.name ||
+        matchedEscenario?.name ||
+        matchedEscenario?.casoPrueba ||
+        parameters?._nombreEscenario ||
+        `Escenario ${id}`,
+    };
+
     const execution = await prisma.executionHistory.create({
       data: {
         user: { connect: { id: userId } },
+        ...(dbScenario ? { scenario: { connect: { id: dbScenario.id } } } : {}),
         status: 'PENDIENTE',
-        parameters: JSON.stringify(parameters || { _codigoEscenarioEjecutado: id })
-      }
+        parameters: JSON.stringify(enrichedParams),
+      },
     });
-    
+
     executionsCreated.push(execution);
 
-    pythonRunner.executeTest(
-      execution.id, 
-      connection, 
-      parameters, 
-      executionType, 
-      moduleName,     
-      submoduleName,  
-      history,
-      escenarios
-    ).then(async (resultadosEjecucion) => {
-      try {
-        const rutaExcelActualizado = await actualizarMatrizExistenteOEstado(
-          rutaMatrizCargada, 
-          resultadosEjecucion || []
-        );
+    pythonRunner
+      .executeTest(
+        execution.id,
+        connection,
+        enrichedParams,
+        executionType,
+        moduleName,
+        submoduleName,
+        history,
+        escenarios
+      )
+      .then(async (resultadosEjecucion) => {
+        try {
+          const rutaExcelActualizado = await actualizarMatrizExistenteOEstado(
+            rutaMatrizCargada,
+            resultadosEjecucion || []
+          );
 
+          // Extraer pasos devueltos por Python o desde resultado_matriz.json
+          let pasosFinales = [];
+          if (Array.isArray(resultadosEjecucion)) {
+            const item =
+              resultadosEjecucion.find((r) => String(r.id) === String(id)) ||
+              resultadosEjecucion[0];
+            pasosFinales = item?.pasosEjecutados || item?.pasos || item?.steps || [];
+          } else if (resultadosEjecucion && typeof resultadosEjecucion === 'object') {
+            pasosFinales = resultadosEjecucion.pasos || resultadosEjecucion.steps || [];
+          }
+
+          const currentExec = await prisma.executionHistory.findUnique({
+            where: { id: execution.id },
+            select: { logOutput: true, steps: true },
+          });
+
+          const existingSteps = currentExec?.steps ? JSON.parse(currentExec.steps) : [];
+          const finalStepsToSave =
+            existingSteps.length > 0 ? existingSteps : pasosFinales;
+
+          await prisma.executionHistory.update({
+            where: { id: execution.id },
+            data: {
+              status: 'EXITO',
+              completedAt: new Date(),
+              ...(finalStepsToSave.length > 0
+                ? { steps: JSON.stringify(finalStepsToSave) }
+                : {}),
+              logOutput: `${currentExec?.logOutput || ''}\nMatriz actualizada correctamente en: ${rutaExcelActualizado}`.trim(),
+            },
+          });
+        } catch (excelErr) {
+          console.error('Error al actualizar archivo Excel:', excelErr);
+        }
+      })
+      .catch(async (error) => {
+        console.error(`Error durante la ejecución del ID ${execution.id}:`, error);
         await prisma.executionHistory.update({
           where: { id: execution.id },
-          data: { 
-            status: 'COMPLETADO',
-            logOutput: `Matriz actualizada correctamente en: ${rutaExcelActualizado}`
-          }
+          data: {
+            status: 'FALLO',
+            completedAt: new Date(),
+            logOutput: String(error),
+          },
         });
-      } catch (excelErr) {
-        console.error('Error al actualizar archivo Excel:', excelErr);
-      }
-    }).catch(async (error) => {
-      console.error(`Error durante la ejecución del ID ${execution.id}:`, error);
-      await prisma.executionHistory.update({
-        where: { id: execution.id },
-        data: { status: 'FALLO', logOutput: String(error) }
       });
-    });
   }
 
   res.status(202).json({
     message: `Ejecución iniciada en el orquestador para ${executionsCreated.length} escenario(s)`,
-    executionId: executionsCreated[0].id, 
-    executionIds: executionsCreated.map(e => e.id)
+    executionId: executionsCreated[0].id,
+    executionIds: executionsCreated.map((e) => e.id),
   });
 }));
 
