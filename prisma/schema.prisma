@@ -27,7 +27,27 @@ model Squad {
   active          Boolean        @default(true)
   chapterMemberId Int?
   chapterMember   ChapterMember? @relation(fields: [chapterMemberId], references: [id])
-  users           User[]
+
+  // Delegación temporal de Segundo Mando (vacaciones, incapacidad, etc.)
+  delegateUserId  Int?
+  delegateUntil   DateTime?
+  delegateUser    User?          @relation("SquadDelegate", fields: [delegateUserId], references: [id])
+
+  users           User[]         @relation("SquadMembers")
+  projects        Project[]      @relation("SquadProjects")
+  tickets         AccessTicket[] @relation("SquadTickets")
+}
+
+model Notification {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  type      String   // "EXPIRATION_WARNING" | "EXPIRED" | "TICKET_UPDATE" | "DELEGATION"
+  actionUrl String?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
 }
 
 model User {
@@ -38,22 +58,35 @@ model User {
   roleId             Int
   role               Role               @relation(fields: [roleId], references: [id])
   squadId            Int?
-  squad              Squad?             @relation(fields: [squadId], references: [id])
+  squad              Squad?             @relation("SquadMembers", fields: [squadId], references: [id])
   active             Boolean            @default(true)
   mustChangePassword Boolean            @default(false)
+
+  // Control de Usuario Temporal (Préstamo)
+  isTemporary        Boolean            @default(false)
+  accessExpiresAt    DateTime?
+  reminderSentLevel  Int                @default(0) // 0=ninguno, 1=72h, 2=24h, 3=2h, 4=vencido
 
   ejecuciones        ExecutionHistory[]
   projects           Project[]          @relation("UserProjects")
   extraPermissions   UserPermission[]
+  notifications      Notification[]
+  delegatedSquads    Squad[]            @relation("SquadDelegate")
 
-  // Tickets creados y tickets revisados por este usuario
+  // Tickets creados, revisados por Admin Squad y VB por Super Admin
   ticketsCreated     AccessTicket[]     @relation("TicketRequester")
   ticketsReviewed    AccessTicket[]     @relation("TicketReviewer")
+  ticketsSuperAdmin  AccessTicket[]     @relation("TicketSuperAdminReviewer")
+
+  lastLoginAt       DateTime?
+  deactivatedReason String?
+  createdAt         DateTime  @default(now())
+  updateAt          DateTime?
 }
 
 model Role {
   id          Int          @id @default(autoincrement())
-  name        String       @unique
+  name        String       @unique // "ADMIN" | "ADMIN_SQUAD" | "QA_AUTOMATIZADOR" | "QA_FUNCIONAL"
   description String?
   users       User[]
   permissions Permission[] @relation("RolePermissions")
@@ -62,20 +95,19 @@ model Role {
 model Permission {
   id              Int              @id @default(autoincrement())
   action          String           @unique // Ej: "PRUEBAS_EJECUTAR"
-  category        String           @default("GENERAL") // Ej: "MATRICES", "EJECUCION"
-  description     String?          // Ej: "Permite descargar matrices .xlsx generadas"
+  category        String           @default("GENERAL")
+  description     String?
   roles           Role[]           @relation("RolePermissions")
   userPermissions UserPermission[]
   tickets         AccessTicket[]
 }
 
-// Permisos individuales otorgados fuera del Rol base (ej. vía Ticket aprobado)
 model UserPermission {
   id           Int        @id @default(autoincrement())
   userId       Int
   permissionId Int
   grantedAt    DateTime   @default(now())
-  expiresAt    DateTime?  // Opcional: útil si das acceso temporal por un sprint
+  expiresAt    DateTime?
 
   user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
   permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
@@ -88,86 +120,85 @@ model UserPermission {
 // ==========================================
 
 model AccessTicket {
-  id              Int         @id @default(autoincrement())
-  // "PERMISSION" | "PROJECT" | "BOTH"
-  requestType     String      @default("PERMISSION")
-  // "PENDING" | "APPROVED" | "REJECTED"
-  status          String      @default("PENDING")
+  id                   Int         @id @default(autoincrement())
+  // "PERMISSION" | "PROJECT" | "BOTH" | "EXTENSION_TEMPORAL"
+  requestType          String      @default("PERMISSION")
+  // "PENDING_SQUAD" | "PENDING_SUPER_ADMIN" | "VB_SUPER_ADMIN" | "APPROVED" | "REJECTED"
+  status               String      @default("PENDING_SQUAD")
 
-  requesterId     Int
-  requester       User        @relation("TicketRequester", fields: [requesterId], references: [id])
+  requesterId          Int
+  requester            User        @relation("TicketRequester", fields: [requesterId], references: [id])
 
-  // Qué está solicitando (puede pedir un permiso, un proyecto, o ambos)
-  permissionId    Int?
-  permission      Permission? @relation(fields: [permissionId], references: [id])
+  squadId              Int?
+  squad                Squad?      @relation("SquadTickets", fields: [squadId], references: [id])
 
-  projectId       Int?
-  project         Project?    @relation(fields: [projectId], references: [id])
+  permissionId         Int?
+  permission           Permission? @relation(fields: [permissionId], references: [id])
 
-  justification   String      // Motivo o número de historia/requerimiento
-  expiresAt       DateTime?   // Fecha límite opcional solicitada
+  projectId            Int?
+  project              Project?    @relation(fields: [projectId], references: [id])
 
-  reviewerId      Int?
-  reviewer        User?       @relation("TicketReviewer", fields: [reviewerId], references: [id])
-  reviewerComment String?
+  justification        String
+  expiresAt            DateTime?   // Fecha solicitada (o nueva fecha de extensión de préstamo)
 
-  createdAt       DateTime    @default(now())
-  reviewedAt      DateTime?
+  // Revisión del Admin del Squad (aprobación inicial o final)
+  reviewerId           Int?
+  reviewer             User?       @relation("TicketReviewer", fields: [reviewerId], references: [id])
+  reviewerComment      String?
+
+  // Revisión / Visto Bueno del Super Admin (cuando el Admin de Squad escala)
+  superAdminId         Int?
+  superAdmin           User?       @relation("TicketSuperAdminReviewer", fields: [superAdminId], references: [id])
+  superAdminComment    String?
+  superAdminReviewedAt DateTime?
+
+  createdAt            DateTime    @default(now())
+  reviewedAt           DateTime?
 }
 
 // ==========================================
 // 2. JERARQUÍA DE PRUEBAS (Proyectos -> Módulos -> SubMódulos -> Escenarios)
 // ==========================================
 
-// Proyectos (Ej: "Automatización DCL", "Portal Adquirente")
 model Project {
-  id          Int       @id @default(autoincrement())
-  name        String    @unique
+  id          Int            @id @default(autoincrement())
+  name        String         @unique
   description String?
+  squadId     Int?
+  squad       Squad?         @relation("SquadProjects", fields: [squadId], references: [id])
   modules     Module[]
-  users       User[]    @relation("UserProjects")
+  users       User[]         @relation("UserProjects")
   tickets     AccessTicket[]
 }
 
-// Módulos (Ej: "Retail", "Intra-Extra 0%", "Check In")
 model Module {
-  id          Int         @id @default(autoincrement())
-  name        String
-  projectId   Int
-  project     Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  submodules  Submodule[]
+  id         Int         @id @default(autoincrement())
+  name       String
+  projectId  Int
+  project    Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  submodules Submodule[]
 }
 
-// SubMódulos (Ej: "VENTA", "ANULACION", "DEVOLUCION")
 model Submodule {
-  id          Int        @id @default(autoincrement())
-  name        String
-  moduleId    Int
-  module      Module     @relation(fields: [moduleId], references: [id], onDelete: Cascade)
-  scenarios   Scenario[]
+  id        Int        @id @default(autoincrement())
+  name      String
+  moduleId  Int
+  module    Module     @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  scenarios Scenario[]
 }
 
 model ExecutionHistory {
-  id          Int          @id @default(autoincrement())
-  
-  // Relación con el escenario que se ejecutó
+  id          Int       @id @default(autoincrement())
   scenarioId  Int?
-  scenario    Scenario?        @relation(fields: [scenarioId], references: [id])
-  
-  // Relación con el usuario (QA o Admin) que disparó la prueba
+  scenario    Scenario? @relation(fields: [scenarioId], references: [id])
   userId      Int
-  user        User                @relation(fields: [userId], references: [id])
-  
-  // Datos de la ejecución
-  status      String?          
-  parameters  String?           
-  logOutput   String?           
-  evidenceUrl String?           
-  
-  steps       String?             
-  
-  // Tiempos de ejecución
-  startedAt   DateTime         @default(now())
+  user        User      @relation(fields: [userId], references: [id])
+  status      String?
+  parameters  String?
+  logOutput   String?
+  evidenceUrl String?
+  steps       String?
+  startedAt   DateTime  @default(now())
   completedAt DateTime?
 }
 
@@ -190,9 +221,9 @@ model QaHubRunAudit {
 
 // Escenarios (Ej: "Venta normal con caída de internet antes de aprobación")
 model Scenario {
-  id             Int           @id @default(autoincrement())
-  name           String
-  description    String?
+  id            Int                @id @default(autoincrement())
+  name          String
+  description   String?
   specPathOrTag String?
   tipoEjecucion String?        @default("INDIVIDUAL")      
   submoduleId    Int

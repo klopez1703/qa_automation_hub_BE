@@ -8,18 +8,21 @@ router.use(verifyToken);
 
 // GET /api/modules - Trae la jerarquía completa del proyecto KinPOS
 router.get('/', asyncHandler(async (req, res) => {
+  const isSuperAdmin = req.user?.role === 'ADMIN';
+  const allowedProjectIds = (req.user?.projects || []).map((p) => Number(p.id));
+
   const projects = await prisma.project.findMany({
+    where: isSuperAdmin ? {} : { id: { in: allowedProjectIds } },
     include: {
       modules: {
         include: {
-          submodules: true
-        }
-      }
-    }
+          submodules: true,
+        },
+      },
+    },
   });
   res.json(projects);
 }));
-
 // Crear un nuevo módulo asociado a un proyecto
 router.post('/', asyncHandler(async (req, res) => {
   const { name, projectId } = req.body;
